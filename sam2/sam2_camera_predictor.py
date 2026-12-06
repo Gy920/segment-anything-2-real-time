@@ -109,11 +109,11 @@ class SAM2CameraPredictor(SAM2Base):
         self.condition_state["offload_state_to_cpu"] = offload_state_to_cpu
         # the original video height and width, used for resizing final output scores
 
-        self.condition_state["device"] = torch.device("cuda")
+        self.condition_state["device"] = self.device
         if offload_state_to_cpu:
             self.condition_state["storage_device"] = torch.device("cpu")
         else:
-            self.condition_state["storage_device"] = torch.device("cuda")
+            self.condition_state["storage_device"] = self.device
         # inputs on each frame
         self.condition_state["point_inputs_per_obj"] = {}
         self.condition_state["mask_inputs_per_obj"] = {}
@@ -861,7 +861,9 @@ class SAM2CameraPredictor(SAM2Base):
         storage_device = self.condition_state["storage_device"]
         maskmem_features = current_out["maskmem_features"]
         if maskmem_features is not None:
-            maskmem_features = maskmem_features.to(torch.bfloat16)
+            # MPS fix: bfloat16 on MPS accumulates in memory bank, causing drift to 100% coverage
+            mem_dtype = torch.bfloat16 if maskmem_features.device.type != "mps" else torch.float32
+            maskmem_features = maskmem_features.to(mem_dtype)
             maskmem_features = maskmem_features.to(storage_device, non_blocking=True)
         pred_masks_gpu = current_out["pred_masks"]
         # potentially fill holes in the predicted masks
@@ -1055,7 +1057,7 @@ class SAM2CameraPredictor(SAM2Base):
         if backbone_out is None:
             # Cache miss -- we will run inference on a single image
             image = (
-                self.condition_state["images"][frame_idx].cuda().float().unsqueeze(0)
+                self.condition_state["images"][frame_idx].to(self.device).float().unsqueeze(0)
             )
             backbone_out = self.forward_image(image)
             # Cache the most recent frame's feature (for repeated interactions with
@@ -1082,7 +1084,7 @@ class SAM2CameraPredictor(SAM2Base):
 
     ###
     def _get_feature(self, img, batch_size):
-        image = img.cuda().float().unsqueeze(0)
+        image = img.to(self.device).float().unsqueeze(0)
         backbone_out = self.forward_image(image)
         expanded_image = image.expand(batch_size, -1, -1, -1)
         expanded_backbone_out = {
@@ -1144,7 +1146,9 @@ class SAM2CameraPredictor(SAM2Base):
         storage_device = self.condition_state["storage_device"]
         maskmem_features = current_out["maskmem_features"]
         if maskmem_features is not None:
-            maskmem_features = maskmem_features.to(torch.bfloat16)
+            # MPS fix: bfloat16 on MPS accumulates in memory bank, causing drift to 100% coverage
+            mem_dtype = torch.bfloat16 if maskmem_features.device.type != "mps" else torch.float32
+            maskmem_features = maskmem_features.to(mem_dtype)
             maskmem_features = maskmem_features.to(storage_device, non_blocking=True)
         pred_masks_gpu = current_out["pred_masks"]
         # potentially fill holes in the predicted masks
@@ -1195,7 +1199,9 @@ class SAM2CameraPredictor(SAM2Base):
 
         # optionally offload the output to CPU memory to save GPU space
         storage_device = self.condition_state["storage_device"]
-        maskmem_features = maskmem_features.to(torch.bfloat16)
+        # MPS fix: bfloat16 on MPS accumulates in memory bank, causing drift to 100% coverage
+        mem_dtype = torch.bfloat16 if maskmem_features.device.type != "mps" else torch.float32
+        maskmem_features = maskmem_features.to(mem_dtype)
         maskmem_features = maskmem_features.to(storage_device, non_blocking=True)
         # "maskmem_pos_enc" is the same across frames, so we only need to store one copy of it
         maskmem_pos_enc = self._get_maskmem_pos_enc(
